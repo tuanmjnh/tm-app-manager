@@ -1,6 +1,7 @@
-//! Left navigation rail and the enum of top-level screens (§05.3).
+//! Left navigation rail and the enum of top-level screens.
 
-use egui::{Align, Layout, RichText};
+use dioxus::prelude::Code;
+use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -35,27 +36,29 @@ impl Screen {
             Screen::Settings => "⚙",
         }
     }
-}
 
-/// Draws the sidebar. Mutates `selected` only when the user clicks a different screen.
-pub fn rail(ui: &mut egui::Ui, selected: &mut Screen) {
-    ui.add_space(10.0);
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new("TM App Manager").size(16.0).strong());
-    });
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(6.0);
-
-    for screen in Screen::ALL {
-        let active = *selected == screen;
-        if ui.selectable_label(active, format!("{}  {}", screen.icon(), screen.title())).clicked() && !active {
-            *selected = screen;
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            Screen::Overview => "Ctrl+1",
+            Screen::Applications => "Ctrl+2",
+            Screen::Workspace => "Ctrl+3",
+            Screen::Settings => "Ctrl+4",
         }
     }
 
-    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-        ui.add_space(4.0);
-        ui.label(RichText::new("v0.1.0").size(11.0).weak());
-    });
+    pub fn key_code(self) -> Code {
+        match self {
+            Screen::Overview => Code::Digit1,
+            Screen::Applications => Code::Digit2,
+            Screen::Workspace => Code::Digit3,
+            Screen::Settings => Code::Digit4,
+        }
+    }
+}
+
+/// Used by the status line: `Ctrl+1 › Tổng quan`.
+impl fmt::Display for Screen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} › {}", self.shortcut(), self.title())
+    }
 }

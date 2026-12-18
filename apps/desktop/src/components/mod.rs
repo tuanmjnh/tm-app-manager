@@ -3,5 +3,5 @@
 pub mod folder_picker;
 pub mod card;
 
-pub use folder_picker::{FolderPicker, folder_picker_button};
 pub use card::AppCard;
+pub use folder_picker::FolderPicker;

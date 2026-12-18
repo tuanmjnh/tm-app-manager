@@ -1,6 +1,26 @@
 //! Shell state: what the UI shows and the user's navigation choice. Core data is
 //! loaded through the bridge and cached here; the frames only render this state.
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusColor {
+    Grey,
+    Success,
+    Warning,
+    Error,
+}
+
+impl StatusColor {
+    /// CSS modifier for the bottom status text.
+    pub fn as_class(self) -> &'static str {
+        match self {
+            StatusColor::Grey => "grey",
+            StatusColor::Success => "ok",
+            StatusColor::Warning => "warn",
+            StatusColor::Error => "error",
+        }
+    }
+}
+
 use tm_core::discovery::{DiscoveryReport, StackSuggestion};
 use tm_core::doctor::DoctorReport;
 use tm_core::paths::PathIssue;
@@ -11,7 +31,6 @@ use tm_platform::{PathDialogResult, Platform};
 
 use crate::command_bridge::{Bridge, Command, Outcome};
 use crate::navigation::Screen;
-use crate::screens::{applications, overview, settings, workspace};
 
 /// Which field a native folder dialog answers for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,10 +361,10 @@ impl ShellState {
         self.bridge.request(Command::Discovery(root));
     }
 
-    /// Drain finished outcomes and re-request anything a screen action asked for.
-    pub fn tick(&mut self) {
-        while let Some(outcome) = self.bridge.poll() {
-            match outcome {
+    /// Fold one finished outcome into the view-model, re-requesting anything the
+    /// action that produced it still needs.
+    pub fn apply_outcome(&mut self, outcome: Outcome) {
+        match outcome {
                 Outcome::Doctor(result) => {
                     self.doctor = Some(result.map_err(|e| e.to_string()));
                 }
@@ -402,9 +421,11 @@ impl ShellState {
                     self.save_status = Some(result.map_err(|e| e.to_string()));
                     self.bridge.request(Command::Settings);
                 }
-            }
         }
-        // Handle pending scan request from UI
+    }
+
+    /// Pick up work a screen queued (a scan root) that is not an outcome.
+    pub fn tick(&mut self) {
         if let Some(root) = self.pending_scan_root.take() {
             self.bridge.request(Command::Discovery(root.clone()));
             self.discovery_root = root;
@@ -413,8 +434,12 @@ impl ShellState {
     }
 
     /// Request a discovery scan for the given root (called from Applications screen).
+    /// Screens have no pump of their own, so this issues the command directly;
+    /// `pending_scan_root` stays reserved for roots that arrive with a folder dialog.
     pub fn scan(&mut self, root: std::path::PathBuf) {
-        self.pending_scan_root = Some(root);
+        self.discovery_root = root.clone();
+        self.discovery = None;
+        self.bridge.request(Command::Discovery(root));
     }
 
     /// The app rows the Applications screen renders, derived from the registry.
@@ -451,7 +476,7 @@ impl ShellState {
             .unwrap_or(&[])
     }
 
-    /// Open the folder picker for `target`; the answer arrives in `tick()`.
+    /// Open the folder picker for `target`; the answer arrives as an outcome.
     pub fn pick_folder(&mut self, target: PickTarget) {
         if self.picking_folder {
             return;
@@ -756,26 +781,16 @@ impl ShellState {
         })
     }
 
-    /// Render the active screen inside `ui`.
-    pub fn screen_ui(&mut self, ui: &mut egui::Ui) {
-        match self.navigation.selected {
-            Screen::Overview => overview::show(ui, self),
-            Screen::Applications => applications::show(ui, self),
-            Screen::Workspace => workspace::show(ui, self),
-            Screen::Settings => settings::show(ui, self),
-        }
-    }
-
-    /// Text and colour for the bottom operation strip, derived from the cached reports.
-    pub fn status_line(&self) -> (String, egui::Color32) {
-        let grey = egui::Color32::from_gray(130);
+    /// Text for the bottom operation strip, derived from the cached reports.
+    pub fn status_line(&self) -> (String, StatusColor) {
+        let grey = StatusColor::Grey;
         if self.picking_folder {
             return ("Đang mở hộp thoại chọn thư mục…".into(), grey);
         }
         if let Some(status) = &self.save_status {
             return match status {
-                Ok(()) => ("Đã lưu.".into(), egui::Color32::from_rgb(46, 125, 50)),
-                Err(message) => (format!("Lỗi lưu: {message}"), egui::Color32::from_rgb(198, 40, 40)),
+                Ok(()) => ("Đã lưu.".into(), StatusColor::Success),
+                Err(message) => (format!("Lỗi lưu: {message}"), StatusColor::Error),
             };
         }
         if self.settings_saving || self.workspace_saving {
@@ -784,7 +799,7 @@ impl ShellState {
         if self.settings_changed() {
             return (
                 "Cài đặt chưa lưu — mở Cài đặt để lưu".into(),
-                egui::Color32::from_rgb(230, 160, 30),
+                StatusColor::Warning,
             );
         }
         match self.doctor_healthy() {
@@ -826,7 +841,7 @@ impl ShellState {
                             .count()
                     })
                     .unwrap_or(0);
-                (format!("Health check có {fails} lỗi — mở Tổng quan"), egui::Color32::from_rgb(198, 40, 40))
+                (format!("Health check có {fails} lỗi — mở Tổng quan"), StatusColor::Error)
             }
         }
     }

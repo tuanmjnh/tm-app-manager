@@ -1,37 +1,23 @@
-//! Folder picker component that integrates with the command bridge.
+//! Folder picker component for Dioxus.
+//! Uses the platform's native folder dialog via tm_platform.
 
-use egui::{Button, Response, Ui, Widget};
+use dioxus::prelude::*;
 
-/// A button that opens a native folder picker when clicked.
-/// The result is sent via the command bridge and handled asynchronously.
-pub struct FolderPicker {
+/// A button that opens a native folder picker when clicked. The chosen path comes
+/// back through the command bridge, so the button itself only requests the dialog.
+#[component]
+pub fn FolderPicker(
     label: String,
+    #[props(default = true)]
     enabled: bool,
-}
-
-impl FolderPicker {
-    /// Create a new folder picker button with the given label.
-    pub fn new(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            enabled: true,
+    onclick: EventHandler<()>,
+) -> Element {
+    rsx! {
+        button {
+            class: if enabled { "folder-picker-btn" } else { "folder-picker-btn disabled" },
+            disabled: !enabled,
+            onclick: move |_| onclick.call(()),
+            {label}
         }
     }
-
-    /// Set whether the button is enabled.
-    pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-}
-
-impl Widget for FolderPicker {
-    fn ui(self, ui: &mut Ui) -> Response {
-        ui.add_enabled(self.enabled, Button::new(&self.label))
-    }
-}
-
-/// Helper to create a folder picker button with standard styling.
-pub fn folder_picker_button(ui: &mut Ui, label: &str, enabled: bool) -> Response {
-    ui.add_enabled(enabled, Button::new(label))
 }

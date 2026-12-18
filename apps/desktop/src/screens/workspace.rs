@@ -1,164 +1,224 @@
-//! Workspace: xem và sửa đường dẫn của từng ứng dụng (spec §4.4).
+//! Workspace screen: view and edit per-app path overrides (spec §4.4).
 
+use dioxus::prelude::*;
 use std::path::{Component, Path};
 
-use egui::{Color32, Grid, RichText, ScrollArea, TextEdit, Ui};
 use tm_core::paths::Severity;
 use tm_domain::PathKey;
 
 use crate::app_state::{PickTarget, ShellState};
-use crate::components::folder_picker_button;
+use crate::components::FolderPicker;
 
-pub fn show(ui: &mut Ui, state: &mut ShellState) {
-    ui.add_space(8.0);
-    ui.heading("Workspace");
-    ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(10.0);
-
-    let apps = state
+#[component]
+pub fn WorkspaceScreen(state: Signal<ShellState>) -> Element {
+    let state_read = state.read();
+    let apps = state_read
         .registry_apps()
         .into_iter()
-        .filter(|app| state.matches_query(&app.name, app.id.as_str()))
+        .filter(|app| state_read.matches_query(&app.name, app.id.as_str()))
         .collect::<Vec<_>>();
-    if apps.is_empty() {
-        ui.label(
-            RichText::new("Chưa có ứng dụng nào trong registry. Hãy quét thư mục trước.")
-                .color(Color32::from_rgb(255, 152, 0)),
-        );
-        return;
-    }
 
-    ui.label("Chọn ứng dụng:");
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        for app in apps {
-            let active = state
-                .workspace_edit
-                .as_ref()
-                .is_some_and(|edit| edit.id == app.id);
-            if ui.selectable_label(active, app.name.clone()).clicked() {
-                state.open_workspace(app);
-            }
-        }
-    });
-    ui.add_space(10.0);
+    rsx! {
+        div { class: "screen",
+            h1 { "Workspace" }
+            div { class: "section-divider" }
 
-    let Some(draft) = state.workspace_draft() else {
-        ui.label(RichText::new("Chọn một ứng dụng để xem đường dẫn workspace.").weak());
-        return;
-    };
-
-    let Some(effective) = state.workspace_effective() else {
-        ui.label(
-            RichText::new("Chưa đọc được settings.json nên không tính được đường dẫn mặc định.")
-                .color(Color32::from_rgb(255, 152, 0)),
-        );
-        return;
-    };
-
-    ui.group(|ui| {
-        ui.label(RichText::new(draft.name.clone()).strong().size(18.0));
-        ui.label(format!("Thư mục nguồn: {}", draft.source_root.display()));
-        ui.add_space(8.0);
-
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                Grid::new("workspace-paths")
-                    .num_columns(5)
-                    .spacing([10.0, 8.0])
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for text in ["Rễ", "Đường dẫn hiệu dụng", "Ghi đè", "Chọn", "Mặc định"] {
-                            ui.label(RichText::new(text).strong());
-                        }
-                        for (index, key) in PathKey::ALL.into_iter().enumerate() {
-                            render_row(ui, state, &effective, &draft.source_root, index, key);
-                        }
-                    });
-            });
-    });
-
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        if ui.button("Kiểm tra đường dẫn").clicked() {
-            state.request_workspace_validate();
-        }
-        if state.workspace_confirm {
-            ui.label(RichText::new("Lưu thay đổi?").strong());
-            if ui.button("Xác nhận").clicked() {
-                state.workspace_confirm = false;
-                state.request_workspace_save();
-            }
-            if ui.button("Hủy").clicked() {
-                state.workspace_confirm = false;
-            }
-        } else {
-            let enabled = !state.workspace_saving && !state.workspace_blocked();
-            if ui
-                .add_enabled(enabled, egui::Button::new("💾 Áp dụng"))
-                .clicked()
+            // App selector
             {
-                state.workspace_confirm = true;
+                if apps.is_empty() {
+                    rsx! {
+                        p { class: "warn", "Chưa có ứng dụng nào trong registry. Hãy quét thư mục trước." }
+                    }
+                } else {
+                    rsx! {
+                        label { "Chọn ứng dụng:" }
+                        div { class: "app-selector",
+                            {
+                                apps.iter().cloned().map(|app| {
+                                    let active = state_read.workspace_edit.as_ref().is_some_and(|edit| edit.id == app.id);
+                                    rsx! {
+                                        button {
+                                            class: if active { "app-tab active" } else { "app-tab" },
+                                            onclick: move |_| state.write().open_workspace(app.clone()),
+                                            "{app.name}"
+                                        }
+                                    }
+                                })
+                            }
+                        }
+                    }
+                }
             }
-            if state.workspace_saving {
-                ui.label(RichText::new("Đang lưu…").weak());
+
+            // Workspace paths table
+            {
+                let draft = state_read.workspace_draft();
+                let effective = state_read.workspace_effective();
+
+                if draft.is_none() {
+                    rsx! { p { class: "weak", "Chọn một ứng dụng để xem đường dẫn workspace." } }
+                } else if effective.is_none() {
+                    rsx! {
+                        p { class: "warn", "Chưa đọc được settings.json nên không tính được đường dẫn mặc định." }
+                    }
+                } else {
+                    let draft = draft.unwrap();
+                    let effective = effective.unwrap();
+                    rsx! {
+                        div { class: "workspace-card",
+                            h2 { "{draft.name}" }
+                            p { "Thư mục nguồn: ", span { class: "monospace", "{draft.source_root.display()}" } }
+
+                            div { class: "scrollable",
+                                table { class: "workspace-table",
+                                    thead {
+                                        tr {
+                                            th { "Rễ" }
+                                            th { "Đường dẫn hiệu dụng" }
+                                            th { "Ghi đè" }
+                                            th { "Chọn" }
+                                            th { "Mặc định" }
+                                        }
+                                    }
+                                    tbody {
+                                        {
+                                            PathKey::ALL.into_iter().enumerate().map(|(index, key)| {
+                                                let path = effective.get(key);
+                                                let text = state_read.workspace_override_text[index].clone();
+                                                let has_override = state_read.workspace_has_override(key);
+                                                let layout_tag = layout_tag(&path, &draft.source_root);
+
+                                                rsx! {
+                                                    tr {
+                                                        td { class: "strong", "{key.as_str()}" }
+                                                        td { class: "monospace", "{path.display()}" }
+                                                        td { class: "weak small", "{layout_tag}" }
+                                                        td {
+                                                            input {
+                                                                class: "text-input",
+                                                                r#type: "text",
+                                                                placeholder: "theo mặc định",
+                                                                value: "{text}",
+                                                                oninput: move |evt| state.write().set_workspace_override(key, &evt.value()),
+                                                            }
+                                                        }
+                                                        td {
+                                                            FolderPicker {
+                                                                label: "📁",
+                                                                onclick: move |_| {
+                                                                    state.write().pick_folder(PickTarget::Workspace(key));
+                                                                },
+                                                            }
+                                                        }
+                                                        td {
+                                                            button {
+                                                                class: "btn-icon",
+                                                                disabled: !has_override,
+                                                                onclick: move |_| state.write().reset_workspace_field(key),
+                                                                title: "Trở về mặc định",
+                                                                "↺"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Action buttons
+                            div { class: "workspace-actions",
+                                button {
+                                    class: "btn-secondary",
+                                    onclick: move |_| state.write().request_workspace_validate(),
+                                    "Kiểm tra đường dẫn"
+                                }
+                                {
+                                    if state_read.workspace_confirm {
+                                        rsx! {
+                                            span { class: "strong", "Lưu thay đổi?" }
+                                            button { class: "btn-primary", onclick: move |_| { state.write().workspace_confirm = false; state.write().request_workspace_save(); }, "Xác nhận" }
+                                            button { class: "btn-secondary", onclick: move |_| state.write().workspace_confirm = false, "Hủy" }
+                                        }
+                                    } else {
+                                        let enabled = !state_read.workspace_saving && !state_read.workspace_blocked();
+                                        rsx! {
+                                            button {
+                                                class: "btn-primary",
+                                                disabled: !enabled,
+                                                onclick: move |_| state.write().workspace_confirm = true,
+                                                if state_read.workspace_saving { "Đang lưu…" } else { "💾 Áp dụng" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Folder picker feedback
+                        {
+                            if state_read.picking_folder {
+                                rsx! { p { class: "weak", "Đang mở hộp thoại chọn thư mục…" } }
+                            } else {
+                                rsx! {}
+                            }
+                        }
+
+                        // Save status
+                        {
+                            if let Some(result) = state_read.save_status.as_ref() {
+                                rsx! {
+                                    div { class: "section-divider" }
+                                    match result {
+                                        Ok(()) => rsx! { p { class: "status-ok", "Đã lưu registry." } },
+                                        Err(message) => rsx! { p { class: "status-error", "Không lưu được: {message}" } },
+                                    }
+                                }
+                            } else {
+                                rsx! {}
+                            }
+                        }
+
+                        // Issues
+                        {
+                            if let Some(issues) = state_read.workspace_issues.clone() {
+                                rsx! {
+                                    div { class: "section-divider" }
+                                    h3 { "Kết quả kiểm tra đường dẫn" }
+                                    {
+                                        if issues.is_empty() {
+                                            rsx! { p { class: "status-ok", "Đường dẫn hợp lệ, không có cảnh báo." } }
+                                        } else {
+                                            rsx! {
+                                                div { class: "issues-list",
+                                                    {
+                                                        issues.iter().map(|issue| {
+                                                            let (mark, class) = match issue.severity {
+                                                                Severity::Fail => ("✕", "status-error"),
+                                                                Severity::Warn => ("⚠", "status-warn"),
+                                                            };
+                                                            rsx! {
+                                                                div { class: "issue-item",
+                                                                    span { class: class, "{mark}" }
+                                                                    span { "{issue.detail}" }
+                                                                }
+                                                            }
+                                                        })
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                rsx! {}
+                            }
+                        }
+                    }
+                }
             }
         }
-    });
-
-    if state.picking_folder {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Đang mở hộp thoại chọn thư mục…").weak());
-    }
-
-    render_status(ui, state);
-    render_issues(ui, state);
-}
-
-fn render_row(
-    ui: &mut Ui,
-    state: &mut ShellState,
-    effective: &tm_domain::EffectivePaths,
-    source_root: &Path,
-    index: usize,
-    key: PathKey,
-) {
-    let path = effective.get(key);
-    ui.label(RichText::new(key.as_str()).strong());
-
-    ui.vertical(|ui| {
-        ui.label(RichText::new(path.display().to_string()).monospace());
-        ui.label(
-            RichText::new(layout_tag(path, source_root))
-                .weak()
-                .size(11.0),
-        );
-    });
-
-    let mut text = state.workspace_override_text[index].clone();
-    ui.add(
-        TextEdit::singleline(&mut text)
-            .hint_text("theo mặc định")
-            .desired_width(220.0),
-    );
-    if text != state.workspace_override_text[index] {
-        state.set_workspace_override(key, &text);
-    }
-
-    let picker = folder_picker_button(ui, "📁", !state.picking_folder)
-        .on_hover_text("Chọn thư mục cho rễ này");
-    if picker.clicked() {
-        state.pick_folder(PickTarget::Workspace(key));
-    }
-
-    let has_override = state.workspace_has_override(key);
-    let reset = ui
-        .add_enabled(has_override, egui::Button::new("↺"))
-        .on_hover_text("Trở về mặc định");
-    if reset.clicked() {
-        state.reset_workspace_field(key);
     }
 }
 
@@ -195,57 +255,4 @@ fn is_same_or_inside(child: &Path, parent: &Path) -> bool {
     let child = norm(child);
     let parent = norm(parent);
     child == parent || child.starts_with(&format!("{parent}/"))
-}
-
-fn render_status(ui: &mut Ui, state: &mut ShellState) {
-    let Some(result) = state.save_status.as_ref() else {
-        return;
-    };
-    ui.add_space(8.0);
-    match result {
-        Ok(()) => {
-            ui.label(RichText::new("Đã lưu registry.").color(color_ok()));
-        }
-        Err(message) => {
-            ui.label(
-                RichText::new(format!("Không lưu được: {message}")).color(Color32::from_rgb(244, 67, 54)),
-            );
-        }
-    };
-}
-
-fn render_issues(ui: &mut Ui, state: &mut ShellState) {
-    let Some(issues) = state.workspace_issues.clone() else {
-        return;
-    };
-    ui.add_space(10.0);
-    ui.label(RichText::new("Kết quả kiểm tra đường dẫn").strong());
-    if issues.is_empty() {
-        ui.label(RichText::new("Đường dẫn hợp lệ, không có cảnh báo.").color(color_ok()));
-        return;
-    }
-    for issue in issues {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(severity_mark(issue.severity)).color(severity_color(issue.severity)));
-            ui.label(issue.detail.clone());
-        });
-    }
-}
-
-fn color_ok() -> Color32 {
-    Color32::from_rgb(76, 175, 80)
-}
-
-fn severity_mark(severity: Severity) -> &'static str {
-    match severity {
-        Severity::Fail => "✕",
-        Severity::Warn => "⚠",
-    }
-}
-
-fn severity_color(severity: Severity) -> Color32 {
-    match severity {
-        Severity::Fail => Color32::from_rgb(244, 67, 54),
-        Severity::Warn => Color32::from_rgb(255, 152, 0),
-    }
 }

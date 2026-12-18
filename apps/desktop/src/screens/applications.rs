@@ -1,165 +1,199 @@
-//! Ứng dụng: danh sách ứng dụng đã đăng ký trong registry + quét thư mục.
+//! Applications screen: scan folders and list registered apps.
 
-use egui::{Button, Grid, RichText, ScrollArea, TextEdit, Ui};
+use dioxus::prelude::*;
 
-use crate::app_state::ShellState;
-use crate::components::{AppCard, folder_picker_button};
+use crate::app_state::{PickTarget, ShellState};
+use crate::components::{AppCard, FolderPicker};
 
-pub fn show(ui: &mut Ui, state: &mut ShellState) {
-    ui.add_space(8.0);
-    ui.heading("Ứng dụng");
-    ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(10.0);
-
-    ui.horizontal(|ui| {
-        ui.strong("Quét thư mục:");
-        ui.add_space(8.0);
-        let response = ui.add(
-            TextEdit::singleline(&mut state.scan_input)
-                .hint_text("Nhập đường dẫn thư mục để quét…")
-                .desired_width(400.0),
-        );
-        let typed = std::path::PathBuf::from(state.scan_input.trim());
-        let has_input = !state.scan_input.trim().is_empty();
-
-        if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && has_input {
-            state.scan(typed.clone());
-        }
-        if ui.add_enabled(has_input, Button::new("Quét")).clicked() {
-            state.scan(typed.clone());
-        }
-        ui.add_space(12.0);
-
-        if folder_picker_button(ui, "📁 Chọn thư mục…", !state.picking_folder).clicked() {
-            state.pick_folder(crate::app_state::PickTarget::Scan);
-        }
-    });
-
-    ui.add_space(6.0);
-    if state.picking_folder {
-        ui.label(RichText::new("Đang mở hộp thoại chọn thư mục…").weak());
-    } else if let Some(picked) = &state.last_picked {
-        ui.label(RichText::new(format!("Thư mục đã chọn: {}", picked.display())).weak());
-    }
-    ui.add_space(8.0);
-
-    // Show discovery progress or results
-    match &state.discovery {
-        Some(Ok(report)) => {
-            if !report.stacks.is_empty() {
-                ui.strong("Gợi ý stack cho thư mục vừa quét:");
-                ui.add_space(4.0);
-                Grid::new("suggested_stacks")
-                    .num_columns(3)
-                    .spacing([16.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.strong("Stack");
-                        ui.strong("Package Manager");
-                        ui.strong("Bằng chứng");
-                        ui.end_row();
-                        for suggestion in &report.stacks {
-                            ui.label(stack_label(suggestion.kind));
-                            ui.label(suggestion.package_manager.map(|pm| pm.as_str().to_string()).unwrap_or_default());
-                            ui.monospace(suggestion.evidence.join(", "));
-                            ui.end_row();
-                        }
-                    });
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(8.0);
-            }
-        }
-        Some(Err(err)) => {
-            ui.colored_label(egui::Color32::from_rgb(244, 67, 54), format!("Lỗi quét: {err}"));
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(8.0);
-        }
-        None => {
-            ui.label(RichText::new("Đang quét…").weak());
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(8.0);
-        }
-    }
-
-    // Registered apps list - using AppCard component, filtered by search query
-    let apps = state
+#[component]
+pub fn ApplicationsScreen(state: Signal<ShellState>) -> Element {
+    let state_read = state.read();
+    let discovery = state_read.discovery.clone();
+    let registry = state_read.registry.clone();
+    let search_query = state_read.search_query.clone();
+    let scan_input = state_read.scan_input.clone();
+    let picking_folder = state_read.picking_folder;
+    let last_picked = state_read.last_picked.clone();
+    let rows = state_read
         .apps()
         .into_iter()
-        .filter(|app| state.matches_query(&app.name, app.id.as_str()))
+        .filter(|app| state_read.matches_query(&app.name, app.id.as_str()))
         .collect::<Vec<_>>();
-    if state.registry.is_none() {
-        ui.label(RichText::new("Đang tải registry…").weak());
-        return;
-    }
-    if let Some(Err(err)) = &state.registry {
-        ui.colored_label(egui::Color32::from_rgb(244, 67, 54), format!("Không đọc được registry: {err}"));
-        return;
-    }
-    if apps.is_empty() {
-        ui.label(
-            RichText::new("Chưa có ứng dụng nào được đăng ký. Dùng lệnh `tm-app-manager app add` trong CLI để thêm.")
-                .weak(),
-        );
-        return;
-    }
+    let records = state_read
+        .registry_apps()
+        .into_iter()
+        .filter(|record| state_read.matches_query(&record.name, record.id.as_str()))
+        .collect::<Vec<_>>();
 
-    ui.strong("Ứng dụng đã đăng ký");
-    ui.add_space(6.0);
+    let mut start_scan = move |root: std::path::PathBuf| {
+        if !root.as_os_str().is_empty() {
+            state.write().scan(root);
+        }
+    };
+    let scan_value = move || std::path::PathBuf::from(state.read().scan_input.trim());
 
-    ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            Grid::new("apps")
-                .num_columns(4)
-                .striped(true)
-                .spacing([20.0, 8.0])
-                .min_col_width(160.0)
-                .show(ui, |ui| {
-                    for header in ["Tên", "ID", "Thư mục nguồn", "Stack"] {
-                        ui.strong(header);
+    rsx! {
+        div { class: "screen",
+            h1 { "Ứng dụng" }
+            div { class: "section-divider" }
+
+            // Scan folder section
+            div { class: "scan-section",
+                label { "Quét thư mục:" }
+                div { class: "scan-input-row",
+                    input {
+                        class: "text-input",
+                        r#type: "text",
+                        placeholder: "Nhập đường dẫn thư mục để quét…",
+                        value: "{scan_input}",
+                        oninput: move |evt| state.write().scan_input = evt.value(),
+                        onkeydown: move |evt| {
+                            if evt.code() == Code::Enter {
+                                start_scan(scan_value());
+                            }
+                        },
                     }
-                    ui.end_row();
-                    for app in &apps {
-                        ui.label(&app.name);
-                        ui.monospace(&app.id);
-                        ui.monospace(app.source_root.display().to_string());
-                        ui.label(format!("{} / {}", app.stack_kind, app.package_manager));
-                        ui.end_row();
+                    button {
+                        class: "btn-primary",
+                        disabled: scan_input.trim().is_empty(),
+                        onclick: move |_| start_scan(scan_value()),
+                        "Quét"
                     }
-                });
+                }
 
-            ui.add_space(16.0);
-            ui.separator();
-            ui.add_space(8.0);
+                FolderPicker {
+                    label: "📁 Chọn thư mục…",
+                    enabled: !picking_folder,
+                    onclick: move |_| state.write().pick_folder(PickTarget::Scan),
+                }
 
-            // Card-based view for registered apps
-            if state.search_active() {
-                ui.weak("Kết quả tìm kiếm: chỉ hiển thị danh sách lọc ở trên.");
-            } else {
-                ui.strong("Chi tiết ứng dụng");
-                ui.add_space(6.0);
-                if let Some(registry) = state.registry.as_ref().and_then(|r| r.as_ref().ok()) {
-                    for record in &registry.apps {
-                        if state.matches_query(&record.name, record.id.as_str()) {
-                            AppCard::new(record).ui(ui);
-                            ui.add_space(8.0);
+                if picking_folder {
+                    p { class: "weak", "Đang mở hộp thoại chọn thư mục…" }
+                } else if let Some(picked) = last_picked.as_ref() {
+                    p { class: "weak", "Thư mục đã chọn: {picked.display()}" }
+                }
+            }
+
+            // Discovery results
+            {
+                match discovery {
+                    Some(Ok(report)) => {
+                        if !report.stacks.is_empty() {
+                            rsx! {
+                                div { class: "section-divider" }
+                                h2 { "Gợi ý stack cho thư mục vừa quét:" }
+                                table { class: "stacks-table",
+                                    thead {
+                                        tr { th { "Stack" } th { "Package Manager" } th { "Bằng chứng" } }
+                                    }
+                                    tbody {
+                                        {
+                                            report.stacks.iter().map(|suggestion| {
+                                                let stack_label = match suggestion.kind {
+                                                    tm_domain::StackKind::Node => "Node.js",
+                                                    tm_domain::StackKind::Nuxt => "Nuxt",
+                                                    tm_domain::StackKind::Next => "Next.js",
+                                                    tm_domain::StackKind::Vite => "Vite",
+                                                    tm_domain::StackKind::Rust => "Rust",
+                                                    tm_domain::StackKind::Generic => "Khác",
+                                                };
+                                                let pm = suggestion
+                                                    .package_manager
+                                                    .map(|pm| pm.as_str())
+                                                    .unwrap_or_default()
+                                                    .to_string();
+                                                let evidence = suggestion.evidence.join(", ");
+                                                rsx! {
+                                                    tr {
+                                                        td { "{stack_label}" }
+                                                        td { "{pm}" }
+                                                        td { class: "monospace weak", "{evidence}" }
+                                                    }
+                                                }
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            rsx! {
+                                div { class: "section-divider" }
+                                p { class: "weak", "Thư mục vừa quét không có dấu hiệu stack nào." }
+                            }
+                        }
+                    }
+                    Some(Err(err)) => {
+                        rsx! {
+                            div { class: "section-divider" }
+                            p { class: "status-error", "Lỗi quét: {err}" }
+                        }
+                    }
+                    None => {
+                        rsx! {
+                            div { class: "section-divider" }
+                            p { class: "weak", "Đang quét…" }
                         }
                     }
                 }
             }
-        });
-}
 
-fn stack_label(kind: tm_domain::StackKind) -> String {
-    match kind {
-        tm_domain::StackKind::Node => "Node.js".into(),
-        tm_domain::StackKind::Nuxt => "Nuxt".into(),
-        tm_domain::StackKind::Next => "Next.js".into(),
-        tm_domain::StackKind::Vite => "Vite".into(),
-        tm_domain::StackKind::Rust => "Rust".into(),
-        tm_domain::StackKind::Generic => "Khác".into(),
+            // Registered apps list
+            div { class: "section-divider" }
+            h2 { "Ứng dụng đã đăng ký" }
+
+            {
+                if registry.is_none() {
+                    rsx! { p { class: "weak", "Đang tải registry…" } }
+                } else if let Some(Err(err)) = registry.as_ref() {
+                    rsx! { p { class: "status-error", "Không đọc được registry: {err}" } }
+                } else if rows.is_empty() {
+                    rsx! {
+                        p { class: "weak",
+                            "Chưa có ứng dụng nào được đăng ký. Dùng lệnh "
+                            code { "tm-app-manager app add" }
+                            " trong CLI để thêm."
+                        }
+                    }
+                } else {
+                    rsx! {
+                        table { class: "apps-table",
+                            thead {
+                                tr { th { "Tên" } th { "ID" } th { "Thư mục nguồn" } th { "Stack" } }
+                            }
+                            tbody {
+                                {
+                                    rows.iter().map(|app| {
+                                        rsx! {
+                                            tr {
+                                                td { "{app.name}" }
+                                                td { class: "monospace", "{app.id}" }
+                                                td { class: "monospace", "{app.source_root.display()}" }
+                                                td { "{app.stack_kind} / {app.package_manager}" }
+                                            }
+                                        }
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Card view of the same rows, hidden while a search query filters them.
+            if !search_query.is_empty() {
+                p { class: "weak", "Đang lọc theo từ khóa — chỉ hiện danh sách ở trên." }
+            } else if !records.is_empty() {
+                div { class: "section-divider" }
+                h2 { "Chi tiết ứng dụng" }
+                {
+                    records.iter().map(|record| {
+                        rsx! {
+                            AppCard { app: record.clone() }
+                            div { class: "card-divider" }
+                        }
+                    })
+                }
+            }
+        }
     }
 }

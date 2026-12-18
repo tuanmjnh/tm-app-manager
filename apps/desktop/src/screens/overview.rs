@@ -1,136 +1,139 @@
-//! Tổng quan: tình trạng hệ thống (doctor) và các đường dẫn mặc định (settings).
+//! Overview screen: system health (doctor) and default paths (settings).
 
-use egui::{Color32, Grid, RichText, ScrollArea, Ui};
-
-use crate::app_state::ShellState;
+use dioxus::prelude::*;
 use tm_core::doctor::CheckStatus;
 
-pub fn show(ui: &mut Ui, state: &mut ShellState) {
-    ui.add_space(8.0);
-    ui.heading("Tổng quan");
-    ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(10.0);
+use crate::app_state::ShellState;
 
-    ui.columns(3, |cols| {
-        cols[0].group(|ui| {
-            ui.strong("Nền tảng");
-            ui.add_space(2.0);
-            ui.label(&state.platform_name);
-        });
-        cols[1].group(|ui| {
-            ui.strong("Tình trạng hệ thống");
-            ui.add_space(2.0);
-            match &state.doctor {
-                Some(Ok(report)) => {
-                    if report.is_healthy() {
-                        ui.colored_label(Color32::from_rgb(76, 175, 80), "Sẵn sàng");
-                    } else {
-                        ui.colored_label(Color32::from_rgb(255, 152, 0), "Cần kiểm tra");
+#[component]
+pub fn OverviewScreen(state: Signal<ShellState>) -> Element {
+    let state_read = state.read();
+    let platform_name = &state_read.platform_name;
+    let doctor = &state_read.doctor;
+    let settings = &state_read.settings;
+    let version = tm_core::VERSION;
+
+    rsx! {
+        div { class: "screen",
+            h1 { "Tổng quan" }
+            div { class: "section-divider" }
+
+            // Three-column status cards
+            div { class: "status-grid",
+                div { class: "status-card",
+                    h3 { "Nền tảng" }
+                    p { "{platform_name}" }
+                }
+                div { class: "status-card",
+                    h3 { "Tình trạng hệ thống" }
+                    {
+                        match doctor {
+                            Some(Ok(report)) => {
+                                if report.is_healthy() {
+                                    rsx! { span { class: "status-ok", "Sẵn sàng" } }
+                                } else {
+                                    rsx! { span { class: "status-warn", "Cần kiểm tra" } }
+                                }
+                            }
+                            Some(Err(err)) => {
+                                rsx! {
+                                    span { class: "status-error", "Lỗi" }
+                                    p { class: "weak", "{err}" }
+                                }
+                            }
+                            None => {
+                                rsx! { span { class: "weak", "Đang kiểm tra…" } }
+                            }
+                        }
                     }
                 }
-                Some(Err(err)) => {
-                    ui.colored_label(Color32::from_rgb(244, 67, 54), "Lỗi");
-                    ui.label(RichText::new(err).weak());
-                }
-                None => {
-                    ui.label(RichText::new("Đang kiểm tra…").weak());
+                div { class: "status-card",
+                    h3 { "Phiên bản" }
+                    p { "Core v{version}" }
+                    if let Some(Ok(report)) = doctor {
+                        p { class: "weak", "Schema v{report.schema_version}" }
+                    }
                 }
             }
-        });
-        cols[2].group(|ui| {
-            ui.strong("Phiên bản");
-            ui.add_space(2.0);
-            ui.label(format!("Core v{}", tm_core::VERSION));
-            if let Some(Ok(report)) = &state.doctor {
-                ui.label(RichText::new(format!("Schema v{}", report.schema_version)).weak());
-            }
-        });
-    });
 
-    ui.add_space(12.0);
-    ui.separator();
-    ui.add_space(8.0);
-    ui.strong("Đường dẫn mặc định");
-    ui.add_space(4.0);
+            div { class: "section-divider" }
+            h2 { "Đường dẫn mặc định" }
 
-    match &state.settings {
-        Some(Ok(settings)) => {
-            let p = &settings.paths;
-            Grid::new("paths").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
-                for (label, value) in [
-                    ("Production", &p.production_root),
-                    ("Data", &p.data_root),
-                    ("Config", &p.config_root),
-                    ("Logs", &p.logs_root),
-                    ("Cache", &p.cache_root),
-                    ("Backups", &p.backups_root),
-                ] {
-                    ui.label(RichText::new(label).weak());
-                    ui.monospace(value.display().to_string());
-                    ui.end_row();
+            {
+                match settings {
+                    Some(Ok(settings)) => {
+                        let p = &settings.paths;
+                        rsx! {
+                            table { class: "paths-table",
+                                thead {
+                                    tr { th { "Rễ" } th { "Đường dẫn" } }
+                                }
+                                tbody {
+                                    tr { td { class: "weak", "Production" } td { class: "monospace", "{p.production_root.display()}" } }
+                                    tr { td { class: "weak", "Data" } td { class: "monospace", "{p.data_root.display()}" } }
+                                    tr { td { class: "weak", "Config" } td { class: "monospace", "{p.config_root.display()}" } }
+                                    tr { td { class: "weak", "Logs" } td { class: "monospace", "{p.logs_root.display()}" } }
+                                    tr { td { class: "weak", "Cache" } td { class: "monospace", "{p.cache_root.display()}" } }
+                                    tr { td { class: "weak", "Backups" } td { class: "monospace", "{p.backups_root.display()}" } }
+                                }
+                            }
+                        }
+                    }
+                    Some(Err(err)) => {
+                        rsx! { p { class: "weak", "Không đọc được cấu hình: {err}" } }
+                    }
+                    None => {
+                        rsx! { p { class: "weak", "Đang tải cấu hình…" } }
+                    }
                 }
-            });
-        }
-        Some(Err(err)) => {
-            ui.label(RichText::new(format!("Không đọc được cấu hình: {err}")).weak());
-        }
-        None => {
-            ui.label(RichText::new("Đang tải cấu hình…").weak());
-        }
-    }
+            }
 
-    ui.add_space(12.0);
-    ui.separator();
-    ui.add_space(8.0);
-    ui.strong("Kiểm tra hệ thống");
-    ui.add_space(4.0);
+            div { class: "section-divider" }
+            h2 { "Kiểm tra hệ thống" }
 
-    match &state.doctor {
-        Some(Ok(report)) => {
-            ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    Grid::new("doctor_checks")
-                        .num_columns(3)
-                        .striped(true)
-                        .spacing([20.0, 6.0])
-                        .min_col_width(140.0)
-                        .show(ui, |ui| {
-                            for header in ["Hạng mục", "Trạng thái", "Chi tiết"] {
-                                ui.strong(header);
+            {
+                match doctor {
+                    Some(Ok(report)) => {
+                        rsx! {
+                            div { class: "scrollable",
+                                table { class: "doctor-table",
+                                    thead {
+                                        tr {
+                                            th { "Hạng mục" }
+                                            th { "Trạng thái" }
+                                            th { "Chi tiết" }
+                                        }
+                                    }
+                                    tbody {
+                                        {
+                                            report.checks.iter().map(|check| {
+                                                let (status_class, status_label) = match check.status {
+                                                    CheckStatus::Ok => ("status-ok", "Đạt"),
+                                                    CheckStatus::Warn => ("status-warn", "Cảnh báo"),
+                                                    CheckStatus::Fail => ("status-error", "Lỗi"),
+                                                };
+                                                rsx! {
+                                                    tr {
+                                                        td { class: "monospace", "{check.name}" }
+                                                        td { class: status_class, "{status_label}" }
+                                                        td { class: "weak", "{check.detail}" }
+                                                    }
+                                                }
+                                            })
+                                        }
+                                    }
+                                }
                             }
-                            ui.end_row();
-                            for check in &report.checks {
-                                ui.monospace(&check.name);
-                                ui.colored_label(status_color(check.status), status_label(check.status));
-                                ui.label(RichText::new(&check.detail).weak());
-                                ui.end_row();
-                            }
-                        });
-                });
+                        }
+                    }
+                    Some(Err(err)) => {
+                        rsx! { p { class: "status-error", "Doctor lỗi: {err}" } }
+                    }
+                    None => {
+                        rsx! { p { class: "weak", "Đang kiểm tra…" } }
+                    }
+                }
+            }
         }
-        Some(Err(err)) => {
-            ui.colored_label(Color32::from_rgb(244, 67, 54), format!("Doctor lỗi: {err}"));
-        }
-        None => {
-            ui.label(RichText::new("Đang kiểm tra…").weak());
-        }
-    }
-}
-
-fn status_color(status: CheckStatus) -> Color32 {
-    match status {
-        CheckStatus::Ok => Color32::from_rgb(76, 175, 80),
-        CheckStatus::Warn => Color32::from_rgb(255, 152, 0),
-        CheckStatus::Fail => Color32::from_rgb(244, 67, 54),
-    }
-}
-
-fn status_label(status: CheckStatus) -> &'static str {
-    match status {
-        CheckStatus::Ok => "Đạt",
-        CheckStatus::Warn => "Cảnh báo",
-        CheckStatus::Fail => "Lỗi",
     }
 }

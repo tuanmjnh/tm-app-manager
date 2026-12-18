@@ -1,6 +1,9 @@
-//! Native desktop shell: a thin eframe entry point that owns the shell state and
-//! renders it. No core I/O happens here; all discovery/doctor/registry work runs
-//! off the UI thread through [`crate::command_bridge`].
+//! TM App Manager — Dioxus Desktop Application
+//!
+//! Root component of the desktop shell. It owns the [`ShellState`] view-model,
+//! pumps core outcomes on the UI thread, handles keyboard shortcuts, and renders
+//! the layout. Nothing here touches the disk: every report arrives through the
+//! bridge's futures channel, so the webview only repaints when there is data.
 
 pub mod app_state;
 pub mod command_bridge;
@@ -8,294 +11,244 @@ pub mod components;
 pub mod navigation;
 pub mod screens;
 
+use dioxus::prelude::*;
 use tm_platform::NativePlatform;
 
-use egui::{Frame, Margin, Panel};
+use app_state::ShellState;
+use navigation::Screen;
+use screens::{ApplicationsScreen, OverviewScreen, SettingsScreen, WorkspaceScreen};
 
-use self::app_state::ShellState;
+#[allow(non_snake_case)]
+pub fn App() -> Element {
+    let mut state = use_signal(|| ShellState::new(NativePlatform));
+    let mut sidebar_collapsed = use_signal(|| false);
 
-/// Entry point called from `main.rs`. Errors come back as `eframe::Error`.
-pub fn run() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([860.0, 560.0])
-            .with_title("TM App Manager"),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "TM App Manager",
-        options,
-        Box::new(|cc| Ok(Box::new(Shell::new(cc)) as Box<dyn eframe::App>)),
-    )
-}
+    // Single UI-thread task parked on the outcome channel: a send from the
+    // worker wakes it, and the wake goes through tao's event loop, so this is
+    // what repaints the app — no timer, no polling loop.
+    use_hook(|| {
+        let Some(mut rx) = state.write().bridge.take_receiver() else {
+            return;
+        };
+        spawn(async move {
+            use futures_util::stream::StreamExt;
+            while let Some(outcome) = rx.next().await {
+                state.write().apply_outcome(outcome);
+                state.write().tick();
+            }
+        });
+    });
 
-/// The root view: topbar, left navigation rail, main content, bottom operation strip.
-struct Shell {
-    state: ShellState,
-    sidebar_collapsed: bool,
-    /// Theme preference last installed into egui, so styles are only rebuilt when it changes.
-    applied_theme: Option<String>,
-}
-
-impl Shell {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let state = ShellState::new(NativePlatform);
-        setup_theme(&cc.egui_ctx, "system");
-        Self {
-            state,
-            sidebar_collapsed: false,
-            applied_theme: Some("system".into()),
+    // Ctrl+F: `autofocus` only applies when the input mounts, so run a focus
+    // script while the flag is held, then clear it.
+    use_effect(move || {
+        if state.read().focus_search {
+            dioxus::document::eval("document.querySelector('.search-input')?.focus();");
+            state.write().focus_search = false;
         }
-    }
-}
+    });
 
-/// Shared accent for both themes: a modern blue.
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(30, 136, 229);
+    // Ctrl+F / F1 drive state fields the render reads.
+    let handle_keydown = move |evt: Event<KeyboardData>| {
+        let code = evt.code();
+        let ctrl = evt.modifiers().ctrl();
 
-/// Build the Light *and* Dark style from egui's defaults, then pick one.
-/// `persistence` is off in this build, so the preference comes from `settings.json`.
-fn setup_theme(ctx: &egui::Context, preference: &str) {
-    for theme in [egui::Theme::Light, egui::Theme::Dark] {
-        let mut style = (*ctx.style_of(theme)).clone();
-        tune(&mut style);
-        ctx.set_style_of(theme, style);
-    }
-    ctx.set_theme(theme_preference(preference));
-}
+        match (code, ctrl) {
+            (code, true) if Screen::ALL.iter().any(|s| s.key_code() == code) => {
+                let screen = Screen::ALL
+                    .iter()
+                    .find(|s| s.key_code() == code)
+                    .copied()
+                    .unwrap_or(Screen::Overview);
+                state.write().navigation.selected = screen;
+            }
+            (Code::KeyB, true) => sidebar_collapsed.set(!sidebar_collapsed()),
+            (Code::KeyF, true) => state.write().focus_search = true,
+            (Code::KeyR, true) => state.write().refresh(),
+            (Code::F1, false) => {
+                let open = !state.read().show_shortcuts;
+                state.write().show_shortcuts = open;
+            }
+            (Code::Escape, false) if state.read().show_shortcuts => {
+                state.write().show_shortcuts = false;
+            }
+            _ => {}
+        }
 
-fn tune(style: &mut egui::Style) {
-    let dark = style.visuals.dark_mode;
-    let grey = egui::Color32::from_gray;
-
-    style.visuals.override_text_color = Some(if dark { grey(225) } else { grey(30) });
-    style.visuals.widgets.noninteractive.bg_fill = if dark { grey(32) } else { grey(245) };
-    style.visuals.widgets.inactive.bg_fill = if dark { grey(45) } else { grey(235) };
-    style.visuals.widgets.hovered.bg_fill = if dark { grey(60) } else { grey(220) };
-    style.visuals.widgets.active.bg_fill = ACCENT.linear_multiply(0.35);
-    style.visuals.selection.bg_fill = ACCENT.linear_multiply(if dark { 0.45 } else { 0.2 });
-    style.visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
-    style.visuals.window_fill = if dark { grey(26) } else { grey(250) };
-    style.visuals.panel_fill = if dark { grey(22) } else { grey(248) };
-    style.visuals.faint_bg_color = if dark { grey(36) } else { grey(230) };
-    style.visuals.extreme_bg_color = if dark { grey(14) } else { grey(255) };
-
-    for widget in [&mut style.visuals.widgets.inactive, &mut style.visuals.widgets.hovered, &mut style.visuals.widgets.active] {
-        widget.corner_radius = 6.0.into();
-    }
-
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
-    style.spacing.indent = 20.0;
-}
-
-fn theme_preference(preference: &str) -> egui::ThemePreference {
-    match preference {
-        "light" => egui::ThemePreference::Light,
-        "dark" => egui::ThemePreference::Dark,
-        _ => egui::ThemePreference::System,
-    }
-}
-
-/// Screen-switching / refresh keys. Returns the screen a key selected, if any.
-fn handle_shortcuts(ui: &egui::Ui, sidebar_collapsed: &mut bool) -> Option<crate::navigation::Screen> {
-    // Digits must keep typing into the focused field; the rest are not editable keys.
-    let typing = ui.ctx().memory(|mem| mem.focused().is_some());
-    let screen = if typing {
-        None
-    } else {
-        crate::navigation::Screen::ALL
-            .into_iter()
-            .zip([egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4])
-            .find(|(_, key)| ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::CTRL, *key)))
-            .map(|(screen, _)| screen)
+        state.write().tick();
     };
 
-    if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::B)) {
-        *sidebar_collapsed = !*sidebar_collapsed;
-    }
-    screen
-}
+    let selected_screen = state.read().navigation.selected;
+    let collapsed = sidebar_collapsed();
+    let shortcuts_open = state.read().show_shortcuts;
+    let (status_text, status_color) = state.read().status_line();
 
-impl eframe::App for Shell {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Drain background work outcomes
-        self.state.tick();
-        // Request repaint so UI updates when async work completes
-        ui.ctx().request_repaint();
+    rsx! {
+        div {
+            class: "app-container",
+            tabindex: "0",
+            onkeydown: handle_keydown,
 
-        let preference = self.state.theme();
-        if self.applied_theme.as_deref() != Some(preference.as_str()) {
-            setup_theme(ui.ctx(), &preference);
-            self.applied_theme = Some(preference);
-        }
-
-        let mut selected = self.state.navigation.selected;
-        if let Some(screen) = handle_shortcuts(ui, &mut self.sidebar_collapsed) {
-            selected = screen;
-        }
-        if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F)) {
-            self.state.focus_search = true;
-        }
-        if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::R)) {
-            self.state.refresh();
-        }
-        if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
-            self.state.show_shortcuts = !self.state.show_shortcuts;
-        } else if self.state.show_shortcuts
-            && ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            self.state.show_shortcuts = false;
-        }
-        // Taken here so the search field can take focus the frame it was asked for.
-        let focus_search = std::mem::take(&mut self.state.focus_search);
-
-        // Topbar
-        Panel::top("topbar")
-            .frame(Frame::new().fill(ui.visuals().panel_fill))
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    // Menu button (hamburger) to toggle sidebar
-                    if ui.button("☰").on_hover_text("Thu gọn/Mở rộng thanh bên (Ctrl+B)").clicked() {
-                        self.sidebar_collapsed = !self.sidebar_collapsed;
+            header {
+                class: "topbar",
+                div { class: "topbar-left",
+                    button {
+                        class: "menu-btn",
+                        title: "Thu gọn/Mở rộng thanh bên (Ctrl+B)",
+                        onclick: move |_| sidebar_collapsed.set(!sidebar_collapsed()),
+                        "☰"
                     }
-                    ui.add_space(8.0);
-                    ui.strong("TM App Manager");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("?").on_hover_text("Phím tắt (F1)").clicked() {
-                            self.state.show_shortcuts = !self.state.show_shortcuts;
-                        }
-                        ui.add_space(8.0);
-                        let theme_icon = match self.state.theme().as_str() {
+                    span { class: "app-title", "TM App Manager" }
+                }
+                div { class: "topbar-right",
+                    button {
+                        class: "icon-btn",
+                        title: "Phím tắt (F1)",
+                        onclick: move |_| {
+                            let open = !state.read().show_shortcuts;
+                            state.write().show_shortcuts = open;
+                        },
+                        "?"
+                    }
+                    button {
+                        class: "icon-btn",
+                        title: format!("Đổi giao diện sáng/tối (hiện: {}) — lưu ở Cài đặt", state.read().theme()),
+                        onclick: move |_| state.write().cycle_theme(),
+                        {match state.read().theme().as_str() {
                             "light" => "☀",
                             "dark" => "☾",
                             _ => "◐",
-                        };
-                        if ui
-                            .button(theme_icon)
-                            .on_hover_text(format!("Đổi giao diện sáng/tối (hiện: {}) — cần lưu ở Cài đặt", self.state.theme()))
-                            .clicked()
-                        {
-                            self.state.cycle_theme();
+                        }}
+                    }
+                    button {
+                        class: "icon-btn",
+                        title: "Ctrl+R",
+                        onclick: move |_| state.write().refresh(),
+                        "⟳ Làm mới"
+                    }
+                    input {
+                        class: "search-input",
+                        placeholder: "Tìm kiếm ứng dụng… (Ctrl+F)",
+                        value: "{state.read().search_query}",
+                        oninput: move |evt| state.write().search_query = evt.value(),
+                    }
+                    if state.read().search_active() {
+                        button {
+                            class: "icon-btn",
+                            title: "Xoá tìm kiếm",
+                            onclick: move |_| state.write().search_query.clear(),
+                            "✕"
                         }
-                        ui.add_space(8.0);
-                        if ui.button("⟳ Làm mới").on_hover_text("Ctrl+R").clicked() {
-                            self.state.refresh();
-                        }
-                        ui.add_space(8.0);
-                        let search = ui.add(
-                            egui::TextEdit::singleline(&mut self.state.search_query)
-                                .hint_text("Tìm kiếm ứng dụng… (Ctrl+F)")
-                                .desired_width(220.0),
-                        );
-                        if focus_search {
-                            search.request_focus();
-                        }
-                        if self.state.search_active()
-                            && ui.button("✕").on_hover_text("Xoá tìm kiếm").clicked()
-                        {
-                            self.state.search_query.clear();
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-            });
+                    } else {}
+                }
+            }
 
-        // Sidebar
-        let sidebar_width = if self.sidebar_collapsed { 56.0 } else { 184.0 };
-        Panel::left("nav")
-            .resizable(false)
-            .exact_size(sidebar_width)
-            .frame(Frame::side_top_panel(ui.style()))
-            .show(ui, |ui| {
-                if self.sidebar_collapsed {
-                    // Collapsed: show only icons
-                    ui.add_space(10.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(egui::RichText::new("TM").size(14.0).strong());
-                    });
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    for screen in crate::navigation::Screen::ALL {
-                        let active = selected == screen;
-                        if ui.selectable_label(active, screen.icon()).on_hover_text(screen.title()).clicked() && !active {
-                            selected = screen;
+            aside {
+                class: if collapsed { "sidebar sidebar-collapsed" } else { "sidebar" },
+                div { class: "sidebar-header",
+                    if collapsed {
+                        span { class: "logo", "TM" }
+                    } else {
+                        span { class: "logo", "TM App Manager" }
+                    }
+                }
+                div { class: "sidebar-divider" }
+                nav { class: "nav-rail",
+                    {Screen::ALL.iter().map(|screen| {
+                        let active = selected_screen == *screen;
+                        let collapsed = sidebar_collapsed();
+                        rsx! {
+                            button {
+                                key: "{screen}",
+                                class: if active { "nav-item active" } else { "nav-item" },
+                                title: if collapsed {
+                                    format!("{} — {}", screen.title(), screen.shortcut())
+                                } else {
+                                    String::new()
+                                },
+                                onclick: move |_| {
+                                    if !active {
+                                        state.write().navigation.selected = *screen;
+                                        state.write().tick();
+                                    }
+                                },
+                                span { class: "nav-icon", {screen.icon()} }
+                                if !collapsed {
+                                    span { class: "nav-label", {screen.title()} }
+                                } else {}
+                            }
+                        }
+                    })}
+                }
+            }
+
+            main { class: "main-content",
+                match selected_screen {
+                    Screen::Overview => rsx! { OverviewScreen { state } },
+                    Screen::Applications => rsx! { ApplicationsScreen { state } },
+                    Screen::Workspace => rsx! { WorkspaceScreen { state } },
+                    Screen::Settings => rsx! { SettingsScreen { state } },
+                }
+            }
+
+            footer {
+                class: "bottombar",
+                div { class: "bottombar-left",
+                    span {
+                        class: "status-text {status_color.as_class()}",
+                        "{status_text}"
+                    }
+                }
+                div { class: "bottombar-right",
+                    button {
+                        class: "action-btn settings-btn",
+                        onclick: move |_| {
+                            state.write().navigation.selected = Screen::Settings;
+                            state.write().tick();
+                        },
+                        "⚙ Cài đặt"
+                    }
+                    button {
+                        class: "action-btn disabled",
+                        disabled: true,
+                        title: "Phase này chưa có build — Core mới chỉ quét và kiểm tra ứng dụng",
+                        "📦 Build"
+                    }
+                    button {
+                        class: "action-btn disabled",
+                        disabled: true,
+                        title: "Phase này chưa có triển khai",
+                        "🚀 Triển khai"
+                    }
+                }
+            }
+
+            if shortcuts_open {
+                div { class: "modal-overlay", onclick: move |_| state.write().show_shortcuts = false }
+                div { class: "modal-dialog", onclick: move |evt| evt.stop_propagation(),
+                    div { class: "modal-header",
+                        h3 { "Phím tắt" }
+                        button {
+                            class: "modal-close",
+                            onclick: move |_| state.write().show_shortcuts = false,
+                            "×"
                         }
                     }
-                } else {
-                    // Expanded: show icons + labels
-                    crate::navigation::rail(ui, &mut selected);
-                }
-            });
-
-        // Main content
-        egui::CentralPanel::default()
-            .frame(Frame::central_panel(ui.style()))
-            .show(ui, |ui| self.state.screen_ui(ui));
-
-        // Bottom operation strip
-        let (status_text, status_color) = self.state.status_line();
-        Panel::bottom("bottom_strip")
-            .frame(Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(16, 8)))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(status_text).color(status_color).weak());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("⚙ Cài đặt").clicked() {
-                            selected = crate::navigation::Screen::Settings;
+                    table { class: "shortcuts-table",
+                        thead {
+                            tr { th { "Phím" } th { "Hành động" } }
                         }
-                        ui.add_space(8.0);
-                        let unavailable = "Phase này chưa có build — Core mới chỉ quét và kiểm tra ứng dụng";
-                        ui.add_enabled(false, egui::Button::new("🚀 Triển khai"))
-                            .on_disabled_hover_text("Phase này chưa có triển khai");
-                        ui.add_space(8.0);
-                        ui.add_enabled(false, egui::Button::new("📦 Build"))
-                            .on_disabled_hover_text(unavailable);
-                    });
-                });
-            });
-
-        self.state.navigation.selected = selected;
-
-        if self.state.show_shortcuts {
-            let mut open = true;
-            egui::Window::new("Phím tắt")
-                .open(&mut open)
-                .resizable(false)
-                .default_pos([220.0, 140.0])
-                .show(ui, |ui| {
-                    egui::Grid::new("shortcut-help")
-                        .num_columns(2)
-                        .spacing([14.0, 4.0])
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for (keys, what) in SHORTCUTS {
-                                ui.label(egui::RichText::new(keys).monospace());
-                                ui.label(what);
-                                ui.end_row();
-                            }
-                        });
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new("Esc đóng bảng này.")
-                            .weak()
-                            .small(),
-                    );
-                });
-            if !open {
-                self.state.show_shortcuts = false;
-            }
+                        tbody {
+                            tr { td { class: "key", "Ctrl + 1…4" } td { "Chuyển màn hình" } }
+                            tr { td { class: "key", "Ctrl + B" } td { "Thu gọn / mở thanh bên" } }
+                            tr { td { class: "key", "Ctrl + F" } td { "Tìm kiếm ứng dụng" } }
+                            tr { td { class: "key", "Ctrl + R" } td { "Làm mới dữ liệu Core" } }
+                            tr { td { class: "key", "F1" } td { "Bảng phím tắt này" } }
+                        }
+                    }
+                    p { class: "modal-hint", "Esc đóng bảng này." }
+                }
+            } else {}
         }
     }
 }
-
-/// Every binding the shell actually implements, for the F1 reference.
-const SHORTCUTS: [(&str, &str); 5] = [
-    ("Ctrl + 1…4", "Chuyển màn hình"),
-    ("Ctrl + B", "Thu gọn / mở thanh bên"),
-    ("Ctrl + F", "Tìm kiếm ứng dụng"),
-    ("Ctrl + R", "Làm mới dữ liệu Core"),
-    ("F1", "Bảng phím tắt này"),
-];
